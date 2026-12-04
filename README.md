@@ -11,3 +11,4 @@ Useful middlewares for gin framework
 | v5      | >= v1.21   |
 | v6      | >= v1.23   |
 | v7      | >= v1.25   |
+| v8      | >= v1.27   |

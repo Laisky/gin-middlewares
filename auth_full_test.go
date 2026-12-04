@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	gjwt "github.com/Laisky/go-utils/v6/jwt"
+	gjwt "github.com/Laisky/go-utils/v7/jwt"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"

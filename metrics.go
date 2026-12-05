@@ -2,13 +2,13 @@ package middlewares
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/Laisky/errors/v2"
 	ginprometheus "github.com/Laisky/go-gin-prometheus"
 	"github.com/Laisky/pprof"
-	"github.com/Laisky/zap"
 	"github.com/gin-gonic/gin"
 )
 
@@ -71,7 +71,6 @@ func EnableMetric(srv gin.IRouter, options ...MetricsOptFunc) (err error) {
 	}
 
 	if srv == nil {
-		Logger.Warn("EnableMetric got nil gin router")
 		return errors.New("gin router is nil")
 	}
 
@@ -82,6 +81,9 @@ func EnableMetric(srv gin.IRouter, options ...MetricsOptFunc) (err error) {
 
 // NewHTTPMetricSrv start new gin server with metrics api
 func NewHTTPMetricSrv(ctx context.Context, options ...MetricsOptFunc) (srv *http.Server, err error) {
+	if ctx == nil {
+		return nil, errors.New("metrics lifecycle context is required")
+	}
 	opt := newMetricOption()
 	for _, optf := range options {
 		if err = optf(opt); err != nil {
@@ -99,21 +101,21 @@ func NewHTTPMetricSrv(ctx context.Context, options ...MetricsOptFunc) (srv *http
 		Handler:           router,
 	}
 
+	if err = EnableMetric(router, options...); err != nil {
+		return nil, errors.Wrap(err, "enable metric")
+	}
+	logger := GetLogger(ctx)
 	go func() {
 		<-ctx.Done()
-		Logger.Info("got signal to shutdown metric server")
+		logger.InfoContext(ctx, "got signal to shutdown metric server")
 
 		shutdownCtx := context.WithoutCancel(ctx)
 		timingCtx, cancel := context.WithTimeout(shutdownCtx, opt.graceWait)
 		defer cancel()
 		if err := srv.Shutdown(timingCtx); err != nil {
-			Logger.Error("shutdown metrics server", zap.Error(err), zap.String("addr", opt.addr))
+			logger.LogAttrs(timingCtx, slog.LevelError, "shutdown metrics server", slog.Any("error", err), slog.String("addr", opt.addr))
 		}
 	}()
-
-	if err = EnableMetric(router, options...); err != nil {
-		return nil, errors.Wrap(err, "enable metric")
-	}
 
 	return
 }
@@ -121,7 +123,6 @@ func NewHTTPMetricSrv(ctx context.Context, options ...MetricsOptFunc) (srv *http
 // BindPrometheus bind prometheus endpoint.
 func BindPrometheus(s gin.IRouter) {
 	if s == nil {
-		Logger.Warn("BindPrometheus got nil router, skip binding")
 		return
 	}
 	p := ginprometheus.NewPrometheus("gin")

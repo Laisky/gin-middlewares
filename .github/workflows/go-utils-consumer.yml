@@ -1,4 +1,4 @@
-name: go-utils consumer compatibility
+name: Middleware behavior and consumer isolation
 
 on:
   pull_request:
@@ -15,14 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ['1.27.4']
+        go: ['1.27.0', '1.27.4']
     steps:
-      - name: Checkout exact prior consumer graph
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: '114404b102a588c29827f1a889be744a1272a120'
-          path: baseline
-          persist-credentials: false
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,22 +26,9 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
-      - name: Cross-version JWT interoperability
+      - name: Independent consumer graphs
         working-directory: candidate
-        run: bash .github/scripts/jwt-interop.sh ../baseline .
-      - name: Typed consumer API compatibility
-        working-directory: candidate/tests/consumercompat
-        env:
-          GOTOOLCHAIN: local
-        run: go test -mod=readonly -count=1 -timeout=5m ./...
-      - name: Original consumer behavior controls
-        working-directory: baseline
-        env:
-          GOTOOLCHAIN: local
-        run: |
-          go mod download
-          go mod verify
-          go test -race -count=1 -timeout=5m ./...
+        run: bash .github/scripts/independent-consumers.sh
       - name: Candidate consumer behavior and build
         working-directory: candidate
         env:
@@ -55,7 +36,9 @@ jobs:
         run: |
           test -z "$(gofmt -l $(git ls-files '*.go'))"
           go mod download
+          test "$(go list -m)" = github.com/Laisky/gin-middlewares/v8
           go mod verify
+          bash .github/scripts/no-go-utils.sh
           go test -race -count=1 -timeout=5m ./...
           go vet ./...
           go build ./...

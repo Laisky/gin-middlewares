@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/Laisky/errors/v2"
-	"github.com/Laisky/zap"
 	"github.com/gin-gonic/gin"
+	"log/slog"
 )
 
 const (
@@ -104,7 +104,6 @@ func WithCookieMaxAge(maxAge int) SetCookieOption {
 
 // WithCookiePath set auth cookie's path
 func WithCookiePath(path string) SetCookieOption {
-	Logger.Debug("set auth cookie path", zap.String("path", path))
 	return func(opt *setCookieOption) error {
 		opt.cookiePath = path
 		return nil
@@ -113,7 +112,6 @@ func WithCookiePath(path string) SetCookieOption {
 
 // WithCookieSecure set auth cookie's secure
 func WithCookieSecure(secure bool) SetCookieOption {
-	Logger.Debug("set auth cookie secure", zap.Bool("secure", secure))
 	return func(opt *setCookieOption) error {
 		opt.cookieSecure = secure
 		return nil
@@ -122,7 +120,6 @@ func WithCookieSecure(secure bool) SetCookieOption {
 
 // WithCookieHTTPOnly sets the cookie's HTTPOnly flag, which defaults to true.
 func WithCookieHTTPOnly(httpOnly bool) SetCookieOption {
-	Logger.Debug("set auth cookie httpOnly", zap.Bool("httpOnly", httpOnly))
 	return func(opt *setCookieOption) error {
 		opt.cookieHttpOnly = httpOnly
 		return nil
@@ -131,7 +128,6 @@ func WithCookieHTTPOnly(httpOnly bool) SetCookieOption {
 
 // WithCookieHost set auth cookie's host
 func WithCookieHost(host string) SetCookieOption {
-	Logger.Debug("set auth cookie host", zap.String("host", host))
 	return func(opt *setCookieOption) error {
 		opt.cookieHost = host
 		return nil
@@ -146,38 +142,38 @@ func SetCookie(ctx *gin.Context,
 	logger := GetLogger(ctx)
 	opt, err := new(setCookieOption).fillDefault(ctx).applyOpts(opts...)
 	if err != nil {
-		logger.Debug("failed to apply cookie options",
-			zap.String("cookie_name", name),
-			zap.Error(err),
+		logger.LogAttrs(Ctx(ctx), slog.LevelDebug, "failed to apply cookie options",
+			slog.String("cookie_name", name),
+			slog.Any("error", err),
 		)
 		return errors.Wrap(err, "apply cookie options")
 	}
 
 	if ctx == nil {
-		logger.Warn("SetCookie got nil gin.Context")
+		logger.WarnContext(Ctx(ctx), "SetCookie got nil gin.Context")
 		return errors.New("gin context is nil")
 	}
 	if ctx.Writer == nil {
-		logger.Warn("SetCookie got nil gin writer")
+		logger.WarnContext(Ctx(ctx), "SetCookie got nil gin writer")
 		return errors.New("gin writer is nil")
 	}
 
 	rawCookieHost := opt.cookieHost
 	opt.cookieHost = normalizeCookieHost(opt.cookieHost)
 	if rawCookieHost != opt.cookieHost {
-		logger.Debug("normalized cookie host",
-			zap.String("raw_cookie_host", rawCookieHost),
-			zap.String("normalized_cookie_host", opt.cookieHost),
+		logger.LogAttrs(Ctx(ctx), slog.LevelDebug, "normalized cookie host",
+			slog.String("raw_cookie_host", rawCookieHost),
+			slog.String("normalized_cookie_host", opt.cookieHost),
 		)
 	}
 
-	logger.Debug("set cookie",
-		zap.String("cookie_name", name),
-		zap.Int("cookie_max_age", opt.cookieMaxAge),
-		zap.String("cookie_path", opt.cookiePath),
-		zap.String("cookie_domain", opt.cookieHost),
-		zap.Bool("cookie_secure", opt.cookieSecure),
-		zap.Bool("cookie_http_only", opt.cookieHttpOnly),
+	logger.LogAttrs(Ctx(ctx), slog.LevelDebug, "set cookie",
+		slog.String("cookie_name", name),
+		slog.Int("cookie_max_age", opt.cookieMaxAge),
+		slog.String("cookie_path", opt.cookiePath),
+		slog.String("cookie_domain", opt.cookieHost),
+		slog.Bool("cookie_secure", opt.cookieSecure),
+		slog.Bool("cookie_http_only", opt.cookieHttpOnly),
 	)
 
 	ctx.SetCookie(name,

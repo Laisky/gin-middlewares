@@ -1,204 +1,204 @@
-// Package middlewares useful middlewares
 package middlewares
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"net/http"
 	"strings"
-	"unicode"
 
-	"github.com/Laisky/errors/v2"
-	gjwt "github.com/Laisky/go-utils/v7/jwt"
-	"github.com/Laisky/zap"
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/gin-gonic/gin"
 )
 
-const (
-	authHeaderName   = "Authorization"
-	authHeaderPrefix = "Bearer"
-	authHeaderLayout = authHeaderPrefix + " %s"
-)
+// ErrInvalidCredentials signals absent, invalid, or unacceptable credentials.
+var ErrInvalidCredentials = errors.New("invalid credentials")
 
-// AuthOptFunc auth option
-type AuthOptFunc func(*Auth) error
+// ErrVerifierUnavailable signals a verifier failure, not a rejected credential.
+var ErrVerifierUnavailable = errors.New("credential verifier unavailable")
 
-// WithAuthJWT set jwt lib
-func WithAuthJWT(jwt gjwt.JWT) AuthOptFunc {
-	return func(opt *Auth) error {
-		opt.jwt = jwt
-		return nil
+// Principal is a minimal verified identity. Applications needing roles or
+// provider-specific claims can choose their own typed principal instead.
+type Principal struct {
+	Issuer  string
+	Subject string
+}
+
+// VerifyTokenFunc verifies a credential according to application policy and
+// returns a typed identity. Wrap ErrInvalidCredentials for rejected credentials;
+// other errors are treated as verifier failures. Do not return a raw token.
+type VerifyTokenFunc[P any] func(context.Context, string) (P, error)
+
+// TokenSource extracts a credential without authenticating it.
+type TokenSource func(*http.Request) (string, error)
+
+type authOptions struct {
+	source    TokenSource
+	challenge bool
+}
+
+// AuthOption configures a verifier's HTTP transport.
+type AuthOption func(*authOptions)
+
+// WithTokenSource replaces Bearer-header extraction with an explicit source,
+// such as a named cookie. It never falls back to an alternate source.
+func WithTokenSource(source TokenSource) AuthOption {
+	return func(o *authOptions) { o.source, o.challenge = source, false }
+}
+
+// Auth binds an HTTP credential source to a typed application verifier.
+type Auth[P any] struct {
+	source    TokenSource
+	verify    VerifyTokenFunc[P]
+	challenge bool
+}
+
+// NewAuth constructs an authentication boundary. A verifier is mandatory;
+// middleware never creates a default key, issuer, or signing implementation.
+func NewAuth[P any](verify VerifyTokenFunc[P], options ...AuthOption) (*Auth[P], error) {
+	if verify == nil {
+		return nil, errors.New("configure middleware authentication: verifier is required")
 	}
-}
-
-// Auth JWT cookie based token generator and validator.
-// Cookie looks like <defaultAuthTokenName>:`{<defaultAuthUserIDCtxKey>: "xxxx"}`
-type Auth struct {
-	jwt gjwt.JWT
-}
-
-// NewAuth create new Auth
-func NewAuth(secret []byte, opts ...AuthOptFunc) (a *Auth, err error) {
-	a = &Auth{}
-	for _, optf := range opts {
-		if err = optf(a); err != nil {
-			return nil, errors.Wrap(err, "set option")
+	o := authOptions{source: BearerToken, challenge: true}
+	for _, apply := range options {
+		if apply != nil {
+			apply(&o)
 		}
 	}
-
-	// set default jwt lib
-	if a.jwt == nil {
-		if a.jwt, err = gjwt.New(
-			gjwt.WithSignMethod(gjwt.SignMethodHS256),
-			gjwt.WithSecretByte(secret),
-		); err != nil {
-			return nil, errors.Wrap(err, "try to create Auth got error")
-		}
+	if o.source == nil {
+		return nil, errors.New("configure middleware authentication: token source is required")
 	}
-
-	return a, nil
+	return &Auth[P]{source: o.source, verify: verify, challenge: o.challenge}, nil
 }
 
-// GetUserClaims get token from request.ctx then validate and return userid
-func (a *Auth) GetUserClaims(ctx context.Context, claims jwt.Claims) (err error) {
-	gctx, ok := GetGinCtxFromStdCtx(ctx)
-	if !ok {
-		return errors.New("gin context not found in ctx")
+// BearerToken reads a single Authorization header with a Bearer scheme.
+func BearerToken(r *http.Request) (string, error) {
+	if r == nil {
+		return "", ErrInvalidCredentials
 	}
-
-	if gctx.Request == nil {
-		Logger.Warn("GetUserClaims got gin context with nil request")
-		return errors.New("gin request is nil")
+	values := r.Header.Values("Authorization")
+	if len(values) != 1 {
+		return "", ErrInvalidCredentials
 	}
-
-	rawAuthHeader := gctx.GetHeader(authHeaderName)
-	token := extractTokenFromAuthHeader(rawAuthHeader)
-	if token == "" {
-		Logger.Debug("authorization token is empty",
-			zap.Int("auth_header_len", len(rawAuthHeader)),
-			zap.Bool("has_bearer_prefix", strings.HasPrefix(strings.TrimSpace(rawAuthHeader), authHeaderPrefix)),
-		)
+	header := strings.TrimSpace(values[0])
+	scheme, value, ok := strings.Cut(header, " ")
+	token := strings.TrimLeft(value, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || !validBearerToken(token) {
+		return "", ErrInvalidCredentials
 	}
+	return token, nil
+}
 
-	if err = a.jwt.ParseClaims(token, claims); err != nil {
-		Logger.Debug("failed to parse claims from authorization header",
-			zap.Int("auth_header_len", len(rawAuthHeader)),
-			zap.Int("token_len", len(token)),
-			zap.Bool("has_bearer_prefix", strings.HasPrefix(strings.TrimSpace(rawAuthHeader), authHeaderPrefix)),
-			zap.Error(err),
-		)
-		return errors.Wrap(err, "token invalidate")
+// validBearerToken accepts RFC 6750 b64token characters with optional
+// terminal padding. Token format and cryptographic validity are not inferred.
+func validBearerToken(token string) bool {
+	n := 0
+	for ; n < len(token); n++ {
+		c := token[n]
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case c == '-', c == '.', c == '_', c == '~', c == '+', c == '/':
+		default:
+			goto padding
+		}
 	}
+padding:
+	if n == 0 {
+		return false
+	}
+	for ; n < len(token); n++ {
+		if token[n] != '=' {
+			return false
+		}
+	}
+	return true
+}
 
+// CookieToken creates an explicitly configured named-cookie credential source.
+func CookieToken(name string) TokenSource {
+	return func(r *http.Request) (string, error) {
+		if r == nil || name == "" {
+			return "", ErrInvalidCredentials
+		}
+		cookie, err := r.Cookie(name)
+		if err != nil || cookie.Value == "" {
+			return "", ErrInvalidCredentials
+		}
+		return cookie.Value, nil
+	}
+}
+
+// SetBearerToken writes a previously issued token to an HTTP header. Issuance
+// itself belongs to the application.
+func SetBearerToken(header http.Header, token string) error {
+	if header == nil || !validBearerToken(token) {
+		return ErrInvalidCredentials
+	}
+	header.Set("Authorization", "Bearer "+token)
 	return nil
 }
 
-func extractTokenFromAuthHeader(header string) string {
-	token := strings.TrimSpace(header)
-	if !strings.HasPrefix(token, authHeaderPrefix) {
-		return token
+// Authenticate verifies the credential of r and returns its typed identity.
+// Operational callback errors match ErrVerifierUnavailable and retain their cause.
+// The cause is for internal diagnostics only and may contain sensitive details.
+// Authenticate does not change the request.
+func (a *Auth[P]) Authenticate(r *http.Request) (P, error) {
+	var zero P
+	if r == nil {
+		return zero, ErrInvalidCredentials
 	}
-
-	rest := strings.TrimPrefix(token, authHeaderPrefix)
-	if rest == "" {
-		return ""
+	if a == nil || a.source == nil || a.verify == nil {
+		return zero, ErrVerifierUnavailable
 	}
-
-	// Keep backward compatibility for standard "Bearer <token>" format while
-	// avoiding unsafe slicing for malformed headers.
-	if unicode.IsSpace(rune(rest[0])) {
-		return strings.TrimSpace(rest)
+	token, err := a.source(r)
+	switch {
+	case errors.Is(err, ErrInvalidCredentials):
+		return zero, ErrInvalidCredentials
+	case err != nil:
+		return zero, errors.Join(ErrVerifierUnavailable, err)
+	case token == "":
+		return zero, ErrInvalidCredentials
 	}
-
-	// If there is no separator after "Bearer", treat it as a raw token.
-	return token
-}
-
-type setAuthHeaderOption struct {
-	claim jwt.Claims
-	token string
-}
-
-func (o *setAuthHeaderOption) applyOpts(opts ...SetAuthHeaderOption) (*setAuthHeaderOption, error) {
-	for _, f := range opts {
-		if err := f(o); err != nil {
-			return nil, err
-		}
-	}
-
-	return o, nil
-}
-
-type SetAuthHeaderOption func(*setAuthHeaderOption) error
-
-func WithSetAuthHeaderClaim(claim jwt.Claims) SetAuthHeaderOption {
-	return func(o *setAuthHeaderOption) error {
-		if claim == nil {
-			return errors.Errorf("claim is empty")
-		}
-
-		if o.token != "" {
-			return errors.Errorf("claim and token should not be set at the same time")
-		}
-
-		o.claim = claim
-		return nil
+	principal, err := a.verify(r.Context(), token)
+	switch {
+	case errors.Is(err, ErrInvalidCredentials):
+		return zero, ErrInvalidCredentials
+	case err != nil:
+		return zero, errors.Join(ErrVerifierUnavailable, err)
+	default:
+		return principal, nil
 	}
 }
 
-func WithSetAuthHeaderToken(token string) SetAuthHeaderOption {
-	return func(o *setAuthHeaderOption) error {
-		if token == "" {
-			return errors.Errorf("token is empty")
-		}
-
-		if o.claim != nil {
-			return errors.Errorf("claim and token should not be set at the same time")
-		}
-
-		o.token = token
-		return nil
-	}
+type principalValue[P any] struct {
+	value P
 }
 
-// SetAuthHeader set jwt token to cookies
-func (a *Auth) SetAuthHeader(ctx context.Context, optfs ...SetAuthHeaderOption) (string, error) {
-	opt, err := new(setAuthHeaderOption).applyOpts(optfs...)
-	if err != nil {
-		return "", err
-	}
-
-	if opt.claim == nil && opt.token == "" {
-		return "", errors.New("claim or token should be set")
-	}
-
-	if opt.token == "" {
-		var err error
-		opt.token, err = a.Sign(opt.claim)
-		if err != nil {
-			return "", err
-		}
-	}
-
-	ginCtx, ok := GetGinCtxFromStdCtx(ctx)
-	if !ok {
-		return "", errors.New("gin context not found in ctx")
-	}
-
-	if ginCtx.Writer == nil {
-		Logger.Warn("SetAuthHeader got gin context with nil writer")
-		return "", errors.New("gin writer is nil")
-	}
-
-	ginCtx.Header(authHeaderName, fmt.Sprintf(authHeaderLayout, opt.token))
-	return opt.token, nil
+// Principal retrieves the verified principal installed by this authenticator.
+func (a *Auth[P]) Principal(ctx context.Context) (P, bool) {
+	p, ok := standardContext(ctx).Value(a).(principalValue[P])
+	return p.value, ok
 }
 
-// Sign sign jwt token
-func (a *Auth) Sign(claim jwt.Claims) (string, error) {
-	token, err := a.jwt.Sign(claim)
-	if err != nil {
-		return "", errors.Wrap(err, "try to generate token got error")
+// Middleware protects a route and publishes the verified identity on the
+// request context. Authorization is a separate application policy.
+// It never sends operational callback error details to the client.
+func (a *Auth[P]) Middleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c == nil {
+			return
+		}
+		principal, err := a.Authenticate(c.Request)
+		switch {
+		case errors.Is(err, ErrInvalidCredentials):
+			if a != nil && a.challenge {
+				c.Header("WWW-Authenticate", "Bearer")
+			}
+			c.AbortWithStatus(http.StatusUnauthorized)
+		case err != nil:
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+		default:
+			ctx := context.WithValue(Ctx(c), a, principalValue[P]{value: principal})
+			c.Request = c.Request.WithContext(ctx)
+			c.Next()
+		}
 	}
-
-	return token, nil
 }

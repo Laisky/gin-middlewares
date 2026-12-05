@@ -1,0 +1,22 @@
+package consumer
+
+import (
+	"context"
+	"testing"
+
+	mw "github.com/Laisky/gin-middlewares/v8"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// verifier configures application-owned issuer, audience and algorithm policy.
+func verifier(t *testing.T, method jwt.SigningMethod, key any) mw.VerifyTokenFunc[mw.Principal] {
+	t.Helper()
+	parser := jwt.NewParser(jwt.WithValidMethods([]string{method.Alg()}), jwt.WithIssuedAt(), jwt.WithExpirationRequired(), jwt.WithIssuer("tenant"), jwt.WithAudience("backend"))
+	return func(_ context.Context, token string) (mw.Principal, error) {
+		var claims jwt.RegisteredClaims
+		if _, err := parser.ParseWithClaims(token, &claims, func(*jwt.Token) (any, error) { return key, nil }); err != nil || claims.Subject == "" {
+			return mw.Principal{}, mw.ErrInvalidCredentials
+		}
+		return mw.Principal{Issuer: claims.Issuer, Subject: claims.Subject}, nil
+	}
+}

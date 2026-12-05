@@ -12,3 +12,9 @@ Useful middlewares for gin framework
 | v6      | >= v1.23   |
 | v7      | >= v1.25   |
 | v8      | >= v1.27   |
+
+## v8: independent middleware
+
+The Go module is `github.com/Laisky/gin-middlewares/v8`. It does not depend on
+any go-utils major. Use [the migration and validation guide](docs/v8-decoupling.md)
+for the breaking API changes and independent consumer tests.

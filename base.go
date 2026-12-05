@@ -1,4 +1,4 @@
-// Package middlewares some useful middlewares for gin
+// Package middlewares provides reusable Gin middleware.
 package middlewares
 
 import (
@@ -8,41 +8,37 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type ctxkey string
-
-const (
-	// CtxKeyGin key of gin ctx that saved in request.context
-	CtxKeyGin  ctxkey = "@laisky-gmw:gin"
-	CtxKeyLock ctxkey = "@laisky-gmw:lock"
-)
-
-// FromStd convert std handler to gin.Handler, with gin context embedded
-func FromStd(handler http.HandlerFunc) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		if ctx == nil || ctx.Request == nil {
-			panic("gin context or request is nil in FromStd")
-		}
-		r2 := ctx.Request.WithContext(context.WithValue(ctx.Request.Context(), CtxKeyGin, ctx))
-		handler(ctx.Writer, r2)
+// Ctx returns the standard request context. It never embeds the pooled Gin context.
+func Ctx(c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return context.Background()
 	}
+	return c.Request.Context()
 }
 
-// GetGinCtxFromStdCtx get gin context from standard request.context by GinCtxKey
-func GetGinCtxFromStdCtx(ctx context.Context) (*gin.Context, bool) {
+// standardContext normalizes callers passing either a standard or Gin context.
+func standardContext(ctx context.Context) context.Context {
+	if c, ok := ctx.(*gin.Context); ok {
+		return Ctx(c)
+	}
 	if ctx == nil {
-		Logger.Warn("context is nil, cannot get gin context")
-		return nil, false
+		return context.Background()
 	}
+	return ctx
+}
 
-	if gctx, ok := ctx.(*gin.Context); ok && gctx != nil {
-		return gctx, true
+// BackgroundCtx detaches request cancellation while copying only observability
+// values. It does not retain credentials, principal, a lock, or a Gin context.
+func BackgroundCtx(c *gin.Context) context.Context {
+	src := Ctx(c)
+	dst := context.Background()
+	if logger, ok := LoggerFromContext(src); ok {
+		dst = SetLogger(dst, logger)
 	}
+	return copyCorrelation(dst, src)
+}
 
-	if v := ctx.Value(CtxKeyGin); v != nil {
-		if gctx, ok := v.(*gin.Context); ok && gctx != nil {
-			return gctx, true
-		}
-	}
-
-	return nil, false
+// FromStd adapts a standard handler without modifying its request or context.
+func FromStd(handler http.HandlerFunc) gin.HandlerFunc {
+	return gin.WrapF(handler)
 }

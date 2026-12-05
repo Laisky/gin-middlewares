@@ -1,0 +1,145 @@
+package consumer
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	mw "github.com/Laisky/gin-middlewares/v9"
+	zap "github.com/Laisky/zap"
+	"github.com/Laisky/zap/zapcore"
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+const fixtureKey = "synthetic-fixture-secret-unused-by-any-service"
+
+// credential creates an ordinary fixture token with application-owned claims.
+func credential(t *testing.T, issuer, audience string, expiry time.Time) string {
+	t.Helper()
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Subject: "reader", Issuer: issuer, Audience: jwt.ClaimStrings{audience},
+		ExpiresAt: jwt.NewNumericDate(expiry),
+	}).SignedString([]byte(fixtureKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed
+}
+
+// TestConsumer runs an app route with real tokens, context transport, and its Zap sink.
+func TestConsumer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var out bytes.Buffer
+	var hooks atomic.Int32
+	enc := zap.NewProductionEncoderConfig()
+	enc.EncodeCaller = zapcore.FullCallerEncoder
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(enc), zapcore.AddSync(&out), zap.InfoLevel)
+	z := zap.New(core, zap.AddCaller(), zap.Hooks(func(zapcore.Entry) error { hooks.Add(1); return nil }))
+	logger := slog.New(zapHandler{z}).With("component", "service")
+	auth, err := mw.NewAuth(verifier(t, jwt.SigningMethodHS256, []byte(fixtureKey)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.Use(mw.NewLoggerMiddleware(mw.WithLogger(logger), mw.WithLevel(slog.LevelInfo)), mw.LockableMw())
+	r.GET("/fixture/:id", auth.Middleware(), mw.FromStd(func(w http.ResponseWriter, req *http.Request) {
+		p, ok := auth.Principal(req.Context())
+		l, found := mw.LoggerFromContext(req.Context())
+		if !ok || p.Subject != "reader" || p.Issuer != "tenant" || !found || mw.CtxRLock(req.Context()) != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if err := mw.CtxRUnlock(req.Context()); err != nil {
+			t.Fatal(err)
+		}
+		l.DebugContext(req.Context(), "filtered")
+		l.WithGroup("details").InfoContext(req.Context(), "handler log", slog.Int("row", 42))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	for _, row := range []struct {
+		name, issuer, audience string
+		expiry                 time.Time
+		status                 int
+	}{
+		{"valid", "tenant", "backend", time.Now().Add(time.Hour), http.StatusNoContent},
+		{"expired", "tenant", "backend", time.Now().Add(-time.Hour), http.StatusUnauthorized},
+		{"other issuer", "other", "backend", time.Now().Add(time.Hour), http.StatusUnauthorized},
+		{"other audience", "tenant", "frontend", time.Now().Add(time.Hour), http.StatusUnauthorized},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			out.Reset()
+			hooks.Store(0)
+			token := credential(t, row.issuer, row.audience, row.expiry)
+			req := httptest.NewRequest("GET", "/fixture/private-segment?private=hidden", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != row.status || rec.Header().Get(mw.RequestIDHeader) == "" {
+				t.Fatalf("status %d or missing request correlation", rec.Code)
+			}
+			logs := out.String()
+			for _, forbidden := range []string{token, "private-segment", "hidden", "filtered"} {
+				if strings.Contains(logs, forbidden) {
+					t.Fatal("unexpected private or disabled log data")
+				}
+			}
+			if row.status != http.StatusNoContent {
+				return
+			}
+			if hooks.Load() != 2 {
+				t.Fatalf("expected existing Zap hook on both records: %d", hooks.Load())
+			}
+			lines := strings.Split(strings.TrimSpace(logs), "\n")
+			var event struct {
+				Caller, Component string
+				RequestID         string `json:"request_id"`
+				Details           struct{ Row int }
+			}
+			if err := json.Unmarshal([]byte(lines[0]), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Component != "service" || event.Details.Row != 42 || event.RequestID != rec.Header().Get(mw.RequestIDHeader) || !strings.Contains(event.Caller, "consumer_test.go") {
+				t.Fatalf("Zap sink did not preserve fields, caller or groups: %#v", event)
+			}
+		})
+	}
+}
+
+// TestES256 verifies an ordinary EC token issued by the application.
+func TestES256(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := mw.NewAuth(verifier(t, jwt.SigningMethodES256, &key.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := jwt.RegisteredClaims{
+		Subject: "reader", Issuer: "tenant", Audience: jwt.ClaimStrings{"backend"},
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/fixture", nil)
+	if err := mw.SetBearerToken(req.Header, token); err != nil {
+		t.Fatal(err)
+	}
+	principal, err := auth.Authenticate(req)
+	if err != nil || principal.Subject != "reader" {
+		t.Fatalf("ordinary ES256 application token not accepted: %v", err)
+	}
+}

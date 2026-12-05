@@ -8,36 +8,26 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// LockableMw create a gin middleware that add a lock to gin context
+type requestLockKey struct{}
+
+// LockableMw attaches a mutex for a request and any standard handlers it calls.
 func LockableMw() gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		lock := &sync.RWMutex{}
-		ctx.Set(string(CtxKeyLock), lock)
-		ctx.Next()
+	return func(c *gin.Context) {
+		if c == nil || c.Request == nil {
+			return
+		}
+		c.Request = c.Request.WithContext(context.WithValue(Ctx(c), requestLockKey{}, &sync.RWMutex{}))
+		c.Next()
 	}
 }
 
-// GetLockFromCtx get lock from gin context
+// GetLockFromCtx finds the request mutex attached by LockableMw.
 func GetLockFromCtx(ctx context.Context) (*sync.RWMutex, error) {
-	if ctx == nil {
-		return nil, errors.New("ctx is nil")
+	lock, ok := standardContext(ctx).Value(requestLockKey{}).(*sync.RWMutex)
+	if !ok || lock == nil {
+		return nil, errors.New("request lock not found; install LockableMw")
 	}
-
-	gctx, ok := GetGinCtxFromStdCtx(ctx)
-	if !ok {
-		return nil, errors.Errorf("gin context not found in ctx")
-	}
-
-	if locki, exists := gctx.Get(string(CtxKeyLock)); exists {
-		lock, ok := locki.(*sync.RWMutex)
-		if !ok {
-			return nil, errors.Errorf("%q in ctx is not a *sync.RWMutex", string(CtxKeyLock))
-		}
-
-		return lock, nil
-	}
-
-	return nil, errors.Errorf("%q not found in ctx", string(CtxKeyLock))
+	return lock, nil
 }
 
 // CtxLock lock the lock in gin context

@@ -2,6 +2,8 @@ package middlewares
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -9,13 +11,17 @@ import (
 )
 
 func TestLockableMw(t *testing.T) {
-	gctx := &gin.Context{}
+	gctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	gctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 	mw := LockableMw()
 	mw(gctx)
 
 	lock, err := GetLockFromCtx(gctx)
 	require.NoError(t, err)
 	require.NotNil(t, lock)
+	standard, err := GetLockFromCtx(Ctx(gctx))
+	require.NoError(t, err)
+	require.Same(t, lock, standard)
 }
 
 func TestGetLockFromCtx(t *testing.T) {
@@ -40,18 +46,23 @@ func TestGetLockFromCtx(t *testing.T) {
 	})
 
 	t.Run("valid gin context with lock", func(t *testing.T) {
-		gctx := &gin.Context{}
+		gctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		gctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 		mw := LockableMw()
 		mw(gctx)
 
 		lock, err := GetLockFromCtx(gctx)
 		require.NoError(t, err)
 		require.NotNil(t, lock)
+		standard, err := GetLockFromCtx(Ctx(gctx))
+		require.NoError(t, err)
+		require.Same(t, lock, standard)
 	})
 }
 
 func TestLockOperations(t *testing.T) {
-	gctx := &gin.Context{}
+	gctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	gctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 	mw := LockableMw()
 	mw(gctx)
 
@@ -72,20 +83,4 @@ func TestLockOperations(t *testing.T) {
 		require.Error(t, CtxRUnlock(nil))
 	})
 
-	t.Run("invalid lock type in context", func(t *testing.T) {
-		gctx := &gin.Context{}
-		// Set invalid lock type
-		gctx.Set(string(CtxKeyLock), "not a mutex")
-
-		// Test all lock operations with invalid lock type
-		lock, err := GetLockFromCtx(gctx)
-		require.Error(t, err)
-		require.Nil(t, lock)
-		require.Contains(t, err.Error(), "is not a *sync.RWMutex")
-
-		require.Error(t, CtxLock(gctx))
-		require.Error(t, CtxUnlock(gctx))
-		require.Error(t, CtxRLock(gctx))
-		require.Error(t, CtxRUnlock(gctx))
-	})
 }

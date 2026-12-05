@@ -1,0 +1,40 @@
+package consumer
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"slices"
+	"testing"
+	"time"
+
+	mw "github.com/Laisky/gin-middlewares/v9"
+	utiljwt "github.com/Laisky/go-utils/@MAJOR@/jwt"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// verifier configures explicit issuer and audience policy on the app's go-utils JWT engine.
+func verifier(t *testing.T, method jwt.SigningMethod, key any) mw.VerifyTokenFunc[mw.Principal] {
+	t.Helper()
+	var keyOption utiljwt.Option
+	if secret, ok := key.([]byte); ok {
+		keyOption = utiljwt.WithSecretByte(secret)
+	} else {
+		der, err := x509.MarshalPKIXPublicKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyOption = utiljwt.WithPubKeyByte(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	}
+	engine, err := utiljwt.New(utiljwt.WithSignMethod(method), keyOption)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(_ context.Context, token string) (mw.Principal, error) {
+		var claims jwt.RegisteredClaims
+		if err := engine.ParseClaims(token, &claims); err != nil || claims.Issuer != "tenant" || !slices.Contains(claims.Audience, "backend") || claims.ExpiresAt == nil || !claims.ExpiresAt.After(time.Now()) {
+			return mw.Principal{}, mw.ErrInvalidCredentials
+		}
+		return mw.Principal{Issuer: claims.Issuer, Subject: claims.Subject}, nil
+	}
+}

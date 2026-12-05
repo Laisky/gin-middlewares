@@ -1,14 +1,16 @@
-module github.com/Laisky/gin-middlewares/consumercompat
+module example.com/gin-middlewares-performance
 
 go 1.27.0
 
+replace github.com/Laisky/gin-middlewares/v9 => ../..
+
 require (
-	github.com/Laisky/gin-middlewares/v7 v7.0.3-0.20261028171254-114404b102a5
 	github.com/Laisky/gin-middlewares/v8 v8.0.0
-	github.com/Laisky/go-utils/v6 v6.4.1-0.20261028151721-188dec4c3b75
+	github.com/Laisky/gin-middlewares/v9 v9.0.0
 	github.com/Laisky/go-utils/v7 v7.0.0
+	github.com/Laisky/zap v1.27.1-0.20261006114731-55f41c2b5061
 	github.com/gin-gonic/gin v1.12.0
-	github.com/stretchr/testify v1.12.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 )
 
 require (
@@ -19,7 +21,6 @@ require (
 	github.com/Laisky/golang-fifo v1.0.1-0.20240403092208-1d90c6c33e11 // indirect
 	github.com/Laisky/graphql v1.0.7 // indirect
 	github.com/Laisky/pprof v0.0.0-20231102060718-a7a7fd2965ee // indirect
-	github.com/Laisky/zap v1.27.1-0.20261006114731-55f41c2b5061 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bytedance/gopkg v0.1.4 // indirect
 	github.com/bytedance/sonic v1.15.5 // indirect
@@ -36,7 +37,6 @@ require (
 	github.com/go-playground/validator/v10 v10.30.6 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
-	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/google/go-cpy v0.0.0-20211218193943-a9c933c06932 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
@@ -59,9 +59,10 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.3.2 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.10.1 // indirect
+	go.opentelemetry.io/otel v1.48.0 // indirect
+	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.uber.org/automaxprocs v1.6.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.33.0 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/lint v0.0.0-20241112194109-818c5a804067 // indirect
@@ -73,5 +74,3 @@ require (
 	golang.org/x/tools v0.53.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/Laisky/gin-middlewares/v8 => ../..

@@ -1,37 +1,46 @@
 package middlewares
 
 import (
-	"github.com/Laisky/errors/v2"
-	gutils "github.com/Laisky/go-utils/v7"
-	"github.com/gin-gonic/gin"
+	"context"
+	"crypto/rand"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
-// TraceID get trace id from context
-func TraceID(ctx *gin.Context) (gutils.JaegerTracingID, error) {
-	var val string
-	if ctx != nil {
-		// prefer value set in gin context
-		val = ctx.GetString(gutils.TracingKey)
-		// then try request header when request is available
-		if val == "" && ctx.Request != nil {
-			val = ctx.Request.Header.Get(gutils.TracingKey.String())
-		}
-	} else {
-		Logger.Warn("TraceID called with nil gin.Context; creating new trace id")
-	}
+type requestIDKey struct{}
 
-	if val == "" {
-		if tid, err := gutils.NewJaegerTracingID(0, 0, 0, 0); err != nil {
-			return tid, errors.Wrap(err, "new trace id")
-		} else {
-			val = tid.String()
-		}
-	}
+// RequestIDHeader reports the server's request correlation ID. It is not a
+// distributed trace header or an authentication credential.
+const RequestIDHeader = "X-Request-ID"
 
-	if ctx != nil {
-		ctx.Set(gutils.TracingKey, val)
-	} else {
-		Logger.Warn("TraceID generated but cannot embed into nil gin.Context")
+// TraceID returns the active OpenTelemetry trace ID, or an empty string when
+// tracing is absent. Configure propagation at the application boundary.
+func TraceID(ctx context.Context) string {
+	span := trace.SpanContextFromContext(standardContext(ctx))
+	if !span.IsValid() {
+		return ""
 	}
-	return gutils.JaegerTracingID(val), nil
+	return span.TraceID().String()
+}
+
+// RequestID returns the locally assigned request ID, or an empty string.
+func RequestID(ctx context.Context) string {
+	id, _ := standardContext(ctx).Value(requestIDKey{}).(string)
+	return id
+}
+
+// newRequestID creates a locally trusted correlation identifier.
+func newRequestID() string {
+	return rand.Text()
+}
+
+// copyCorrelation copies observability identifiers to an explicitly detached context.
+func copyCorrelation(dst, src context.Context) context.Context {
+	if id := RequestID(src); id != "" {
+		dst = context.WithValue(dst, requestIDKey{}, id)
+	}
+	if span := trace.SpanContextFromContext(src); span.IsValid() {
+		dst = trace.ContextWithSpanContext(dst, span)
+	}
+	return dst
 }

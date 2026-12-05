@@ -1,0 +1,96 @@
+// This adapter belongs in the app, not gin-middlewares or go-utils.
+package consumer
+
+import (
+	"context"
+	"log/slog"
+	"runtime"
+
+	"github.com/Laisky/zap"
+	"github.com/Laisky/zap/zapcore"
+)
+
+// zapHandler routes standard slog calls through the app's existing Zap core.
+type zapHandler struct{ logger *zap.Logger }
+
+// zapLevel maps slog levels without using Zap levels that terminate the process.
+func zapLevel(level slog.Level) zapcore.Level {
+	switch {
+	case level >= slog.LevelError:
+		return zap.ErrorLevel
+	case level >= slog.LevelWarn:
+		return zap.WarnLevel
+	case level >= slog.LevelInfo:
+		return zap.InfoLevel
+	default:
+		return zap.DebugLevel
+	}
+}
+
+// Enabled checks the app's level before creating a Zap event.
+func (h zapHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return h.logger.Core().Enabled(zapLevel(level))
+}
+
+// Handle forwards an event, preserving its timestamp, source and attributes.
+func (h zapHandler) Handle(_ context.Context, record slog.Record) error {
+	entry := h.logger.Check(zapLevel(record.Level), record.Message)
+	if entry == nil {
+		return nil
+	}
+	entry.Time = record.Time
+	if record.PC != 0 && entry.Caller.Defined {
+		frames := runtime.CallersFrames([]uintptr{record.PC})
+		frame, _ := frames.Next()
+		entry.Caller = zapcore.NewEntryCaller(frame.PC, frame.File, frame.Line, frame.File != "")
+	}
+	fields := make([]zap.Field, 0, record.NumAttrs())
+	record.Attrs(func(a slog.Attr) bool {
+		fields = appendAttr(fields, a)
+		return true
+	})
+	entry.Write(fields...)
+	return nil
+}
+
+// appendAttr maps typed values and preserves named and inline groups.
+func appendAttr(dst []zap.Field, a slog.Attr) []zap.Field {
+	if a.Equal(slog.Attr{}) {
+		return dst
+	}
+	v := a.Value.Resolve()
+	if v.Kind() == slog.KindGroup {
+		if a.Key == "" {
+			for _, child := range v.Group() {
+				dst = appendAttr(dst, child)
+			}
+			return dst
+		}
+		group := make([]zap.Field, 0, len(v.Group()))
+		for _, child := range v.Group() {
+			group = appendAttr(group, child)
+		}
+		if len(group) == 0 {
+			return dst
+		}
+		return append(dst, zap.Dict(a.Key, group...))
+	}
+	return append(dst, zap.Any(a.Key, v.Any()))
+}
+
+// WithAttrs derives a handler without changing existing loggers.
+func (h zapHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	fields := make([]zap.Field, 0, len(attrs))
+	for _, a := range attrs {
+		fields = appendAttr(fields, a)
+	}
+	return zapHandler{h.logger.With(fields...)}
+}
+
+// WithGroup scopes subsequent fields to a named group.
+func (h zapHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	return zapHandler{h.logger.With(zap.Namespace(name))}
+}

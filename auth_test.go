@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -109,19 +110,85 @@ func TestCookieAuthAndBearerOutput(t *testing.T) {
 	require.ErrorIs(t, SetBearerToken(make(http.Header), ""), ErrInvalidCredentials)
 }
 
-// TestVerifierReceivesCancellation ensures callbacks see the original deadline/cancel signal.
-func TestVerifierReceivesCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	auth, err := NewAuth(func(ctx context.Context, _ string) (Principal, error) {
-		require.ErrorIs(t, ctx.Err(), context.Canceled)
-		return Principal{}, ctx.Err()
-	})
-	require.NoError(t, err)
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
-	require.NoError(t, SetBearerToken(req.Header, "issued.fixture"))
-	_, err = auth.Authenticate(req)
-	require.ErrorIs(t, err, ErrVerifierUnavailable)
+// TestAuthFailureDiagnostics verifies internal error chains and the public rejection contract.
+func TestAuthFailureDiagnostics(t *testing.T) {
+	providerFailure := errors.New("private key provider fixture error")
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{"canceled", context.Canceled},
+		{"deadline", context.DeadlineExceeded},
+		{"provider", providerFailure},
+		{"rejected", ErrInvalidCredentials},
+	} {
+		for _, fromSource := range []bool{false, true} {
+			stage := "verifier"
+			if fromSource {
+				stage = "source"
+			}
+			t.Run(stage+"/"+tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				switch tc.cause {
+				case context.Canceled:
+					canceled, cancel := context.WithCancel(ctx)
+					cancel()
+					ctx = canceled
+				case context.DeadlineExceeded:
+					expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+					defer cancel()
+					ctx = expired
+				}
+				wrapped := fmt.Errorf("private callback diagnostic: %w", tc.cause)
+				var options []AuthOption
+				if fromSource {
+					options = append(options, WithTokenSource(func(r *http.Request) (string, error) {
+						require.Equal(t, ctx, r.Context())
+						return "ignored.fixture", wrapped
+					}))
+				}
+				var verifierCalls int
+				auth, err := NewAuth(func(received context.Context, token string) (Principal, error) {
+					verifierCalls++
+					require.Equal(t, ctx, received)
+					if tc.cause == context.Canceled || tc.cause == context.DeadlineExceeded {
+						require.ErrorIs(t, received.Err(), tc.cause)
+					}
+					require.Equal(t, "issued.fixture", token)
+					return Principal{Subject: "unverified"}, wrapped
+				}, options...)
+				require.NoError(t, err)
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+				require.NoError(t, SetBearerToken(req.Header, "issued.fixture"))
+				p, err := auth.Authenticate(req)
+				require.Zero(t, p)
+				wantStatus, wantChallenge := http.StatusServiceUnavailable, ""
+				if tc.cause == ErrInvalidCredentials {
+					require.ErrorIs(t, err, ErrInvalidCredentials)
+					require.NotErrorIs(t, err, ErrVerifierUnavailable)
+					wantStatus = http.StatusUnauthorized
+					if !fromSource {
+						wantChallenge = "Bearer"
+					}
+				} else {
+					require.ErrorIs(t, err, ErrVerifierUnavailable)
+					require.ErrorIs(t, err, tc.cause)
+				}
+				router := gin.New()
+				router.GET("/", auth.Middleware(), func(*gin.Context) { t.Error("protected handler ran") })
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				require.Equal(t, wantStatus, rec.Code)
+				require.Equal(t, wantChallenge, rec.Header().Get("WWW-Authenticate"))
+				require.Empty(t, rec.Body.String())
+				if fromSource {
+					require.Zero(t, verifierCalls)
+				} else {
+					require.Equal(t, 2, verifierCalls)
+				}
+			})
+		}
+	}
 }
 
 // TestConcurrentRequestValues verifies that simultaneous handlers get their own

@@ -32,7 +32,9 @@ func verifier(t *testing.T, method jwt.SigningMethod, key any) mw.VerifyTokenFun
 	}
 	return func(_ context.Context, token string) (mw.Principal, error) {
 		var claims jwt.RegisteredClaims
-		if err := engine.ParseClaims(token, &claims); err != nil || claims.Issuer != "tenant" || !slices.Contains(claims.Audience, "backend") || claims.ExpiresAt == nil || !claims.ExpiresAt.After(time.Now()) {
+		if err := engine.ParseClaims(token, &claims); err != nil ||
+			claims.Subject == "" || claims.Issuer != "tenant" || !slices.Contains(claims.Audience, "backend") ||
+			claims.ExpiresAt == nil || !claims.ExpiresAt.After(time.Now()) {
 			return mw.Principal{}, mw.ErrInvalidCredentials
 		}
 		return mw.Principal{Issuer: claims.Issuer, Subject: claims.Subject}, nil

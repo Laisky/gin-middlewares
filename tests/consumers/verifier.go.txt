@@ -14,7 +14,7 @@ func verifier(t *testing.T, method jwt.SigningMethod, key any) mw.VerifyTokenFun
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{method.Alg()}), jwt.WithIssuedAt(), jwt.WithExpirationRequired(), jwt.WithIssuer("tenant"), jwt.WithAudience("backend"))
 	return func(_ context.Context, token string) (mw.Principal, error) {
 		var claims jwt.RegisteredClaims
-		if _, err := parser.ParseWithClaims(token, &claims, func(*jwt.Token) (any, error) { return key, nil }); err != nil {
+		if _, err := parser.ParseWithClaims(token, &claims, func(*jwt.Token) (any, error) { return key, nil }); err != nil || claims.Subject == "" {
 			return mw.Principal{}, mw.ErrInvalidCredentials
 		}
 		return mw.Principal{Issuer: claims.Issuer, Subject: claims.Subject}, nil

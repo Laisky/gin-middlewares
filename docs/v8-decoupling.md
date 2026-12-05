@@ -47,15 +47,27 @@ timeout, and error responses. The port changed logger wiring/types and used
 the tested Zap example; it did not change route logic or go-ramjet's repository.
 Other call sites must be ported when go-ramjet chooses to adopt this v8 update.
 
+## Authentication failure handling
+
+Use `errors.Is(err, ErrVerifierUnavailable)` to recognize operational errors
+from `Authenticate`. The same error also retains the original callback cause
+for internal classification, including cancellation and deadlines. Do not send
+or blindly log that cause: providers can return sensitive details. The Gin
+middleware keeps 503 responses generic and does not log the error. Missing or
+rejected credentials still return `ErrInvalidCredentials` and HTTP 401, with a
+Bearer challenge when using the default Bearer source.
+
 ## Reproduce
 
 ```sh
-GOWORK=off go test -race ./...
+GOWORK=off go test -race -count=1 ./...
 GOWORK=off go vet ./...
 GOWORK=off go build ./...
 GOWORK=off go mod verify
 bash .github/scripts/no-go-utils.sh
+bash .github/scripts/test-consumer-module-validation.sh
 bash .github/scripts/independent-consumers.sh
+(cd tests/tracing && GOWORK=off go test -race -mod=readonly -count=1 ./...)
 GOMAXPROCS=2 bash tests/perf/run.sh /tmp/gin-v8-perf
 ```
 
@@ -65,6 +77,13 @@ with equivalent policy: no go-utils, v6, and v7. The no-go-utils fixture still
 uses the app's Zap handler and standalone JWT implementation. Historical coupling tests remain at the
 published v8.0.0 tag. The decoupled branch replaces them with independent consumer
 coverage rather than testing a dependency it no longer owns.
+
+The standalone validator regression uses synthetic module lists, including
+unexpected and mixed majors. The tracing test runs two instrumented loopback
+HTTP servers with a recording SDK and an instrumented HTTP client. It checks the
+span chain, request IDs, access logs, and no-instrumentation behavior without a
+collector. Its SDK and instrumentation dependencies stay in the separate test
+module. These local checks do not require new hosted jobs.
 
 Sources: [Go logging](https://pkg.go.dev/log/slog), [Google Go interface policy](https://google.github.io/styleguide/go/decisions#interfaces),
 [Google Cloud Go logging](https://docs.cloud.google.com/go/docs/observability),

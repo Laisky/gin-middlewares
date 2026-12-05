@@ -28,10 +28,7 @@ for major in none v6 v7; do
     esac
     go mod tidy
     go list -m all > modules.txt
-    case "$major" in
-      none) ! grep -Eq '^github\.com/Laisky/go-utils(/v[0-9]+)?[[:space:]]' modules.txt ;;
-      *) grep -q "^github.com/Laisky/go-utils/$major " modules.txt ;;
-    esac
+    bash "$root/.github/scripts/validate-consumer-modules.sh" "$major" modules.txt
     printf 'Testing consumer with %s\n' "$major"
     go test -race -mod=readonly -count=1 -timeout=3m ./...
   )

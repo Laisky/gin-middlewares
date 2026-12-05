@@ -2,10 +2,12 @@ package consumer
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -116,30 +118,149 @@ func TestConsumer(t *testing.T) {
 	}
 }
 
-// TestES256 verifies an ordinary EC token issued by the application.
-func TestES256(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+// TestCredentialPolicy exercises the same application policy and HTTP auth boundary in
+// the standalone, go-utils/v6 and go-utils/v7 consumer modules.
+func TestCredentialPolicy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	newKey := func() *ecdsa.PrivateKey {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
 	}
-	auth, err := mw.NewAuth(verifier(t, jwt.SigningMethodES256, &key.PublicKey))
-	if err != nil {
-		t.Fatal(err)
-	}
-	claims := jwt.RegisteredClaims{
-		Subject: "reader", Issuer: "tenant", Audience: jwt.ClaimStrings{"backend"},
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/fixture", nil)
-	if err := mw.SetBearerToken(req.Header, token); err != nil {
-		t.Fatal(err)
-	}
-	principal, err := auth.Authenticate(req)
-	if err != nil || principal.Subject != "reader" {
-		t.Fatalf("ordinary ES256 application token not accepted: %v", err)
+	ec, wrongEC := newKey(), newKey()
+	secret := []byte(fixtureKey)
+	now := time.Now()
+	for _, cfg := range []struct {
+		method, otherMethod                jwt.SigningMethod
+		sign, verify, wrongSign, otherSign any
+	}{
+		{jwt.SigningMethodHS256, jwt.SigningMethodES256, secret, secret, []byte("different-synthetic-fixture-secret"), ec},
+		{jwt.SigningMethodES256, jwt.SigningMethodHS256, ec, &ec.PublicKey, wrongEC, secret},
+	} {
+		t.Run(cfg.method.Alg(), func(t *testing.T) {
+			base := verifier(t, cfg.method, cfg.verify)
+			for _, row := range []struct {
+				name              string
+				claims            func(*jwt.RegisteredClaims)
+				method            jwt.SigningMethod
+				key               any
+				headers           func(string) []string
+				operational       bool
+				emptySubject      bool
+				code, verifyCalls int
+			}{
+				{name: "valid", code: 204, verifyCalls: 1},
+				{name: "different signing key", key: cfg.wrongSign, code: 401, verifyCalls: 1},
+				{name: "different signing family", method: cfg.otherMethod, key: cfg.otherSign, code: 401, verifyCalls: 1},
+				{name: "disallowed HS384", method: jwt.SigningMethodHS384, key: secret, code: 401, verifyCalls: 1},
+				{name: "missing expiry", claims: func(c *jwt.RegisteredClaims) { c.ExpiresAt = nil }, code: 401, verifyCalls: 1},
+				{name: "expired", claims: func(c *jwt.RegisteredClaims) { c.ExpiresAt = jwt.NewNumericDate(now.Add(-time.Hour)) }, code: 401, verifyCalls: 1},
+				{name: "not yet valid", claims: func(c *jwt.RegisteredClaims) { c.NotBefore = jwt.NewNumericDate(now.Add(time.Minute)) }, code: 401, verifyCalls: 1},
+				{name: "wrong issuer", claims: func(c *jwt.RegisteredClaims) { c.Issuer = "other" }, code: 401, verifyCalls: 1},
+				{name: "missing issuer", claims: func(c *jwt.RegisteredClaims) { c.Issuer = "" }, code: 401, verifyCalls: 1},
+				{name: "wrong audience", claims: func(c *jwt.RegisteredClaims) { c.Audience = jwt.ClaimStrings{"other"} }, code: 401, verifyCalls: 1},
+				{name: "missing audience", claims: func(c *jwt.RegisteredClaims) { c.Audience = nil }, code: 401, verifyCalls: 1},
+				{name: "missing subject", claims: func(c *jwt.RegisteredClaims) { c.Subject = "" }, code: 401, verifyCalls: 1},
+				{name: "empty subject", emptySubject: true, code: 401, verifyCalls: 1},
+				{name: "missing Authorization", headers: func(string) []string { return nil }, code: 401},
+				{name: "wrong HTTP scheme", headers: func(string) []string { return []string{"Basic Zml4dHVyZQ=="} }, code: 401},
+				{name: "missing Bearer value", headers: func(string) []string { return []string{"Bearer"} }, code: 401},
+				{name: "malformed Bearer value", headers: func(string) []string { return []string{"Bearer first second"} }, code: 401},
+				{name: "duplicate Authorization", headers: func(token string) []string { return []string{"Bearer " + token, "Bearer " + token} }, code: 401},
+				{name: "combined Authorization", headers: func(token string) []string { return []string{"Bearer " + token + ", Bearer " + token} }, code: 401},
+				{name: "verifier unavailable", operational: true, code: 503, verifyCalls: 1},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					claims := jwt.RegisteredClaims{
+						Subject: "reader", Issuer: "tenant", Audience: jwt.ClaimStrings{"backend"},
+						ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
+					}
+					if row.claims != nil {
+						row.claims(&claims)
+					}
+					method, key := cfg.method, cfg.sign
+					if row.method != nil {
+						method = row.method
+					}
+					if row.key != nil {
+						key = row.key
+					}
+					var payload jwt.Claims = claims
+					if row.emptySubject {
+						// Override RegisteredClaims' omitempty to send an explicit empty value.
+						payload = struct {
+							jwt.RegisteredClaims
+							Subject string `json:"sub"`
+						}{RegisteredClaims: claims}
+					}
+					token, err := jwt.NewWithClaims(method, payload).SignedString(key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					headers := []string{"Bearer " + token}
+					if row.headers != nil {
+						headers = row.headers(token)
+					}
+					const providerDetail = "private synthetic provider failure"
+					var verifyCalls, handlerCalls int
+					auth, err := mw.NewAuth(func(ctx context.Context, input string) (mw.Principal, error) {
+						verifyCalls++
+						if row.operational {
+							return mw.Principal{Subject: "not verified"}, errors.New(providerDetail)
+						}
+						return base(ctx, input)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					var observed mw.Principal
+					var published bool
+					router := gin.New()
+					router.Use(func(c *gin.Context) {
+						c.Next()
+						observed, published = auth.Principal(c.Request.Context())
+					})
+					router.GET("/fixture", auth.Middleware(), func(c *gin.Context) {
+						handlerCalls++
+						p, ok := auth.Principal(c.Request.Context())
+						if !ok || p != (mw.Principal{Issuer: "tenant", Subject: "reader"}) {
+							t.Error("protected handler missing verified principal")
+						}
+						c.Status(http.StatusNoContent)
+					})
+					req := httptest.NewRequest(http.MethodGet, "/fixture", nil)
+					for _, header := range headers {
+						req.Header.Add("Authorization", header)
+					}
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+					if rec.Code != row.code || verifyCalls != row.verifyCalls {
+						t.Fatalf("HTTP status=%d verifier calls=%d; want %d, %d", rec.Code, verifyCalls, row.code, row.verifyCalls)
+					}
+					challenge := rec.Header().Get("WWW-Authenticate")
+					if row.code == http.StatusNoContent {
+						if !published || handlerCalls != 1 || challenge != "" {
+							t.Fatal("valid credential did not reach the protected route")
+						}
+						return
+					}
+					if published || observed != (mw.Principal{}) || handlerCalls != 0 {
+						t.Fatal("rejected request published a principal or ran the protected route")
+					}
+					if (row.code == http.StatusUnauthorized && challenge != "Bearer") ||
+						(row.code != http.StatusUnauthorized && challenge != "") {
+						t.Errorf("unexpected authentication challenge: %q", challenge)
+					}
+					for _, private := range []string{token, providerDetail, "not verified"} {
+						if strings.Contains(rec.Body.String(), private) {
+							t.Fatal("response disclosed credential or verifier details")
+						}
+					}
+				})
+			}
+		})
 	}
 }

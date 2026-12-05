@@ -137,7 +137,9 @@ func SetBearerToken(header http.Header, token string) error {
 }
 
 // Authenticate verifies the credential of r and returns its typed identity.
-// It does not change the request or expose provider errors to the client.
+// Operational callback errors match ErrVerifierUnavailable and retain their cause.
+// The cause is for internal diagnostics only and may contain sensitive details.
+// Authenticate does not change the request.
 func (a *Auth[P]) Authenticate(r *http.Request) (P, error) {
 	var zero P
 	if r == nil {
@@ -151,7 +153,7 @@ func (a *Auth[P]) Authenticate(r *http.Request) (P, error) {
 	case errors.Is(err, ErrInvalidCredentials):
 		return zero, ErrInvalidCredentials
 	case err != nil:
-		return zero, ErrVerifierUnavailable
+		return zero, errors.Join(ErrVerifierUnavailable, err)
 	case token == "":
 		return zero, ErrInvalidCredentials
 	}
@@ -160,7 +162,7 @@ func (a *Auth[P]) Authenticate(r *http.Request) (P, error) {
 	case errors.Is(err, ErrInvalidCredentials):
 		return zero, ErrInvalidCredentials
 	case err != nil:
-		return zero, ErrVerifierUnavailable
+		return zero, errors.Join(ErrVerifierUnavailable, err)
 	default:
 		return principal, nil
 	}
@@ -178,6 +180,7 @@ func (a *Auth[P]) Principal(ctx context.Context) (P, bool) {
 
 // Middleware protects a route and publishes the verified identity on the
 // request context. Authorization is a separate application policy.
+// It never sends operational callback error details to the client.
 func (a *Auth[P]) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c == nil {

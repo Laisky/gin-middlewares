@@ -32,6 +32,14 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
+      - name: Cross-version JWT interoperability
+        working-directory: candidate
+        run: bash .github/scripts/jwt-interop.sh ../baseline .
+      - name: Typed consumer API compatibility
+        working-directory: candidate/tests/consumercompat
+        env:
+          GOTOOLCHAIN: local
+        run: go test -mod=readonly -count=1 -timeout=5m ./...
       - name: Original consumer behavior controls
         working-directory: baseline
         env:

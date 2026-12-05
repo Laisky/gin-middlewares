@@ -1,7 +1,7 @@
 package middlewares
 
 import (
-	log "github.com/Laisky/go-utils/v6/log"
+	log "github.com/Laisky/go-utils/v7/log"
 	"github.com/Laisky/zap"
 )
 

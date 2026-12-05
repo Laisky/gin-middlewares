@@ -1,0 +1,154 @@
+// This fixture is compiled separately using each checkout's own module graph.
+package main
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	middleware "github.com/Laisky/gin-middlewares/MIDDLEWARE_MAJOR"
+	gjwt "github.com/Laisky/go-utils/UTILS_MAJOR/jwt"
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+const fixtureSecret = "gin-middlewares-test-only-cross-version-HS256-secret"
+
+type fixtureClaims struct {
+	jwt.RegisteredClaims
+	Scope string `json:"scope"`
+}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func auth(alg string, signing bool) *middleware.Auth {
+	switch alg {
+	case "HS256":
+		a, err := middleware.NewAuth([]byte(fixtureSecret))
+		check(err)
+		return a
+	case "ES256":
+		// A public, deterministic fixture key. The verifying peer is configured
+		// with only the public key, matching ordinary ES256 deployments.
+		private, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), bytes.Repeat([]byte{0x11}, 32))
+		check(err)
+		publicDER, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
+		check(err)
+		opts := []gjwt.Option{
+			gjwt.WithSignMethod(gjwt.SignMethodES256),
+			gjwt.WithPubKeyByte(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER})),
+		}
+		if signing {
+			privateDER, err := x509.MarshalECPrivateKey(private)
+			check(err)
+			opts = append(opts, gjwt.WithPriKeyByte(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privateDER})))
+		}
+		j, err := gjwt.New(opts...)
+		check(err)
+		a, err := middleware.NewAuth(nil, middleware.WithAuthJWT(j))
+		check(err)
+		return a
+	default:
+		panic("unsupported fixture algorithm")
+	}
+}
+
+func claims(issuedAt time.Time) *fixtureClaims {
+	return &fixtureClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        "gin-interop-fixture",
+			Issuer:    "interop-test",
+			Subject:   "synthetic-user",
+			Audience:  jwt.ClaimStrings{"fixture-audience", "second-audience"},
+			IssuedAt:  jwt.NewNumericDate(issuedAt),
+			NotBefore: jwt.NewNumericDate(issuedAt),
+			ExpiresAt: jwt.NewNumericDate(issuedAt.Add(15 * time.Minute)),
+		},
+		Scope: "fixture:read",
+	}
+}
+
+func context(header string) (*gin.Context, *httptest.ResponseRecorder) {
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx.Request.Header.Set("Authorization", header)
+	return ctx, rec
+}
+
+func sign(alg, path string, issuedAt time.Time) {
+	a := auth(alg, true)
+	token, err := a.Sign(claims(issuedAt))
+	check(err)
+	ctx, rec := context("")
+	got, err := a.SetAuthHeader(ctx, middleware.WithSetAuthHeaderToken(token))
+	check(err)
+	if got != token || rec.Header().Get("Authorization") != "Bearer "+token {
+		panic("SetAuthHeader changed the expected Authorization format")
+	}
+	check(os.WriteFile(path, []byte(token), 0600))
+}
+
+func verify(alg, path string, issuedAt time.Time) {
+	data, err := os.ReadFile(path)
+	check(err)
+	token := string(data)
+	a := auth(alg, false)
+	for _, header := range []string{token, "Bearer " + token} {
+		ctx, _ := context(header)
+		got := new(fixtureClaims)
+		check(a.GetUserClaims(ctx, got))
+		if !reflect.DeepEqual(got, claims(issuedAt)) {
+			panic("cross-version verification changed the fixture claims")
+		}
+	}
+
+	encodedHeader, _, found := strings.Cut(token, ".")
+	if !found {
+		panic("missing JWT segments")
+	}
+	decodedHeader, err := base64.RawURLEncoding.DecodeString(encodedHeader)
+	check(err)
+	var gotHeader struct {
+		Algorithm string `json:"alg"`
+		Type      string `json:"typ"`
+	}
+	check(json.Unmarshal(decodedHeader, &gotHeader))
+	if gotHeader.Algorithm != alg || gotHeader.Type != "JWT" {
+		panic("unexpected JWT algorithm or type")
+	}
+}
+
+func main() {
+	gin.SetMode(gin.ReleaseMode)
+	if len(os.Args) != 5 {
+		panic("usage: peer sign|verify HS256|ES256 token-file issued-at-unix")
+	}
+	seconds, err := strconv.ParseInt(os.Args[4], 10, 64)
+	check(err)
+	issuedAt := time.Unix(seconds, 0)
+	switch os.Args[1] {
+	case "sign":
+		sign(os.Args[2], os.Args[3], issuedAt)
+	case "verify":
+		verify(os.Args[2], os.Args[3], issuedAt)
+	default:
+		panic(fmt.Sprintf("unexpected fixture operation %q", os.Args[1]))
+	}
+}

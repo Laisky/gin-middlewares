@@ -7,7 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	ginMw "github.com/Laisky/gin-middlewares/v7"
+	ginMw "github.com/Laisky/gin-middlewares/v8"
 )
 
 func main() {

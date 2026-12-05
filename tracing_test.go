@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	gutils "github.com/Laisky/go-utils/v6"
+	gutils "github.com/Laisky/go-utils/v7"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

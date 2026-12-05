@@ -8,7 +8,7 @@ import (
 	"unicode"
 
 	"github.com/Laisky/errors/v2"
-	gjwt "github.com/Laisky/go-utils/v6/jwt"
+	gjwt "github.com/Laisky/go-utils/v7/jwt"
 	"github.com/Laisky/zap"
 	"github.com/golang-jwt/jwt/v5"
 )

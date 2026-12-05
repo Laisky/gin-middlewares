@@ -1,20 +1,23 @@
-# v9 boundary, migration and verification
+# v8 decoupling, migration and verification
 
 This addresses [go-utils #162](https://github.com/Laisky/go-utils/issues/162).
 The baseline is released v8.0.0 (`c94605dec2ab8f3d2e847ca96f4a0a38f968ea9b`).
-v9 is a new module path because the public types and context ownership change.
-Publishing or merging this PR is separate from deploying or migrating any app.
+This deliberately breaks parts of the Go API while retaining
+`github.com/Laisky/gin-middlewares/v8`, as requested. The released v8.0.0 tag
+does not move. Pin v8.0.0 if you need the old APIs and review this guide before
+upgrading to a release containing the decoupling. Merging this PR is separate
+from publishing, deployment, or migrating any app.
 
 ## Problem and behavior inventory
 
-v8 exposes go-utils' logger and JWT signatures, provider-specific trace IDs, and
+The released v8.0.0 exposes go-utils' logger and JWT signatures, provider-specific trace IDs, and
 keys shared across gin and standard contexts. Go treats named types in separate
-major paths as distinct. The v8 [consumer check](go-utils-v7.md) reproduces
+major paths as distinct. The released v8 [consumer check](go-utils-v7.md) reproduces
 incompatible logger/JWT signatures and mixed-major request keys; changing a
 crypto helper in go-utils should not require a middleware release. The new
-dependency gate also rejects the real v8 graph before evaluating the candidate.
+dependency gate also rejects the real baseline graph before evaluating the candidate.
 
-| Capability | v9 change |
+| Capability | Decoupled v8 change |
 | --- | --- |
 | Request logger, contextual fields, configurable level and optional status colors | Inject `*slog.Logger` via `WithLogger`; use `WithLevel(slog.LevelInfo)` (default Debug); use `GetLogger(ctx)`, `LoggerFromContext(ctx)` or `SetLogger(ctx, logger)`. The logger/handler and filtering policy remain app-owned. The app default is used when no request or configured logger exists. The package no longer maintains a mutable global. |
 | Log metadata | `method`, `route`, `request_id`, optional `trace_id`, `remote` and `host` are structured attributes. Access records include integer `status`, duration (native slog duration), and byte counts. The duration is measured **after** the handler, not during entry decoration. Route templates replace raw URLs; raw query/body/header contents are not logged. Adjust any dashboards that depended on the old formatted `cost`, sizes, or raw URL text. |
@@ -42,7 +45,7 @@ preserved its go-utils v6 and Zap backend and passed six selected ordinary
 HTTP tests: security headers, path normalization, metadata, and cancellation,
 timeout, and error responses. The port changed logger wiring/types and used
 the tested Zap example; it did not change route logic or go-ramjet's repository.
-Other call sites must be ported when go-ramjet chooses to adopt v9.
+Other call sites must be ported when go-ramjet chooses to adopt this v8 update.
 
 ## Reproduce
 
@@ -53,16 +56,15 @@ GOWORK=off go build ./...
 GOWORK=off go mod verify
 bash .github/scripts/no-go-utils.sh
 bash .github/scripts/independent-consumers.sh
-(cd tests/perf && GOWORK=off GOMAXPROCS=2 go test -run '^$' -bench '^BenchmarkRequest$' -benchmem -count=8 -benchtime=120ms)
-(cd tests/perf && GOWORK=off RUN_LOOPBACK_PERF=1 GOMAXPROCS=2 go test -run '^TestLoopback$' -count=3 -v)
+GOMAXPROCS=2 bash tests/perf/run.sh /tmp/gin-v8-perf
 ```
 
 The CI graph guard checks production and test packages, module selection and
 edges. The three consumer runs are isolated and exercise real HS256 and ES256 signed credentials
 with equivalent policy: no go-utils, v6, and v7. The no-go-utils fixture still
-uses the app's Zap handler and standalone JWT implementation. Historical
-v7/v8-specific tests live on those branches; v9 replaces them with independent
-consumer coverage rather than testing a dependency it no longer owns.
+uses the app's Zap handler and standalone JWT implementation. Historical coupling tests remain at the
+published v8.0.0 tag. The decoupled branch replaces them with independent consumer
+coverage rather than testing a dependency it no longer owns.
 
 Sources: [Go logging](https://pkg.go.dev/log/slog), [Google Go interface policy](https://google.github.io/styleguide/go/decisions#interfaces),
 [Google Cloud Go logging](https://docs.cloud.google.com/go/docs/observability),
@@ -74,44 +76,45 @@ and [W3C Trace Context](https://www.w3.org/TR/trace-context/).
 
 The recorder fixture uses the same Gin route and request, with JSON produced
 into discard sinks and a real HS256 verifier for the protected scenario.
-The two libraries are linked into the same benchmark binary to control machine
-and toolchain differences; the independent module counts below are measured
-separately. The loopback check uses real HTTP connections, 16 clients,
-100 warm-up and 8,000 measured requests per row. Results cover the local
-request path, not a production service or network, external JWT providers,
-tracing exporters, metrics scrape throughput, or a live go-ramjet migration.
+The released and candidate libraries are compiled in separate temporary
+modules because both have the same `/v8` import path. Only the candidate
+module has a local replacement. Build both before collecting measurements
+and alternate which variant runs first. Every variant uses the same harness,
+Go toolchain, process concurrency, route, fixed credentials and sinks; each
+retains its own dependency graph. The loopback check uses 16 clients, 100
+warm-up and 8,000 measured requests per row. Results do not cover production,
+external JWT providers, tracing exporters, metrics scrape throughput, or a
+live go-ramjet migration.
 
 ### Results
 
 Go 1.27.4 linux/amd64, AMD EPYC 9V74, GOMAXPROCS=2. Recorder rows are the
-median of eight short runs per variant. The v8/v9 router-only row does
-not exercise changed code and shows the size of small timing variation.
+median of eight runs per variant. The router-only row controls for framework
+and process variability; it does not exercise changed middleware.
 
-| Recorder scenario | Median ns/op, v8 → v9 | B/op, v8 → v9 | Allocations/op, v8 → v9 |
+| Recorder scenario | Median ns/op, baseline → candidate | B/op | Allocations/op |
 | --- | ---: | ---: | ---: |
-| Router only (control) | 168 → 176 | 208 → 208 | 4 → 4 |
-| Filtered access log | 4,709 → 2,547 | 6,099 → 2,689 | 47 → 31 |
-| JSON access log | 5,552 → 3,330 | 6,367 → 2,705 | 49 → 33 |
-| Cookie and request lock | 2,755 → 1,281 | 2,616 → 1,608 | 36 → 15 |
-| Verified HS256, lock, JSON access log | 11,175 → 9,060 | 8,441 → 5,255 | 91 → 74 |
+| Router only (control) | 167 → 150 | 208 → 208 | 4 → 4 |
+| Filtered access log | 4,527 → 2,323 | 6,099 → 2,688 | 47 → 31 |
+| JSON access log | 5,573 → 3,064 | 6,367 → 2,705 | 49 → 33 |
+| Cookie and request lock | 2,735 → 1,111 | 2,616 → 1,608 | 36 → 15 |
+| Verified HS256, lock, JSON access log | 11,286 → 7,903 | 8,442 → 5,167 | 91 → 70 |
 
-Loopback medians are from three runs per scenario (times in ms).
+Loopback medians are from four alternating runs per variant (times in ms).
 
-| Scenario | Requests/s, v8 → v9 | p50 | p95 | p99 |
+| Scenario | Requests/s, baseline → candidate | p50 | p95 | p99 |
 | --- | ---: | ---: | ---: | ---: |
-| JSON log | 47,728 → 57,262 | 0.236 → 0.208 | 1.022 → 0.874 | 1.353 → 1.252 |
-| Auth + JSON | 34,218 → 36,342 | 0.338 → 0.328 | 1.255 → 1.253 | 1.700 → 1.760 |
+| JSON log | 44,632 → 58,810 | 0.250 → 0.210 | 1.072 → 0.770 | 1.574 → 1.186 |
+| Auth + JSON | 32,978 → 45,663 | 0.362 → 0.281 | 1.361 → 0.934 | 1.869 → 1.261 |
 
-The largest changes are fewer logger/context allocations, no query-string
-parsing in the logger, and fewer auxiliary context lookups. These are
-candidates for the gains, not isolated causal estimates. Protected-route p95
-was essentially flat and median p99 was slightly higher in this short loopback
-sample; do not infer a tail-latency improvement from the microbenchmarks.
-Keep performance checks opt-in rather than enforcing noisy wall-clock targets
-in CI. See [Go diagnostics](https://go.dev/doc/diagnostics) and
-[Google Cloud load testing](https://docs.cloud.google.com/load-balancing/docs/backend-service-load-testing).
+The largest differences are fewer logger/context allocations, no query-string
+parsing in the logger, and fewer auxiliary context lookups. These are plausible
+contributors rather than individually measured effects. Tail latency varied
+in earlier trials; this bounded local result does not guarantee a production
+p99 improvement. Keep these measurements opt-in rather than enforcing noisy
+wall-clock targets in CI. See [Go diagnostics](https://go.dev/doc/diagnostics)
+and [Google Cloud load testing](https://docs.cloud.google.com/load-balancing/docs/backend-service-load-testing).
 
-On separate root graphs, selected modules fell from 192 to 154 and package
-nodes returned by `go list -deps -test ./...` from 442 to 409, using the same
-toolchain and including tests. The external performance module is intentionally
-excluded: it imports both releases for comparison.
+The independent root graphs select 192 → 154 modules and report 442 → 409
+package nodes from `go list -deps -test ./...`, including tests. The benchmark
+and consumer fixture dependencies do not enter either root graph.

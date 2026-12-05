@@ -6,7 +6,7 @@ import (
 	"log"
 	"time"
 
-	ginMw "github.com/Laisky/gin-middlewares/v9"
+	ginMw "github.com/Laisky/gin-middlewares/v8"
 )
 
 func main() {

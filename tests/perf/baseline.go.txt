@@ -1,0 +1,75 @@
+package performance
+
+import (
+	mw "github.com/Laisky/gin-middlewares/v8"
+	legacylog "github.com/Laisky/go-utils/v7/log"
+	zap "github.com/Laisky/zap"
+	"github.com/Laisky/zap/zapcore"
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+	"io"
+	"net/http"
+	"testing"
+	"time"
+)
+
+const label = "baseline"
+
+// fixture configures the same request and log sink against the baseline API.
+func fixture(tb testing.TB, scenario string) (http.Handler, string) {
+	tb.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	var token string
+	useLog := scenario == "log-filtered" || scenario == "log-json" || scenario == "protected-json"
+	enabled := scenario != "log-filtered"
+	lock := scenario == "cookie-lock" || scenario == "protected-json"
+
+	var chain []gin.HandlerFunc
+	if useLog {
+		l, err := legacylog.NewWithName("fixture", legacylog.LevelInfo, zap.WrapCore(func(zapcore.Core) zapcore.Core {
+			return zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(io.Discard), zapcore.InfoLevel)
+		}))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		level := legacylog.LevelDebug
+		if enabled {
+			level = legacylog.LevelInfo
+		}
+		chain = append(chain, mw.NewLoggerMiddleware(mw.WithLogger(l), mw.WithLevel(level.String())))
+	}
+	if lock {
+		chain = append(chain, mw.LockableMw())
+	}
+	if scenario == "protected-json" {
+		auth, err := mw.NewAuth([]byte(key))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		token, err = auth.Sign(jwt.RegisteredClaims{Subject: "bench", ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		chain = append(chain, func(c *gin.Context) {
+			var claims jwt.RegisteredClaims
+			if err := auth.GetUserClaims(c, &claims); err != nil || claims.Subject != "bench" {
+				c.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			c.Next()
+		})
+	}
+	chain = append(chain, func(c *gin.Context) {
+		if scenario == "cookie-lock" {
+			ctx := mw.Ctx(c)
+			if mw.CtxLock(ctx) != nil || mw.SetCookie(c, "fixture", "value") != nil || mw.CtxUnlock(ctx) != nil {
+				c.Status(http.StatusInternalServerError)
+				return
+			}
+		}
+		c.Status(http.StatusNoContent)
+	})
+	r.GET("/fixture/:name", chain...)
+	return r, token
+}

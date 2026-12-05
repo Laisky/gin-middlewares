@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	mw "github.com/Laisky/gin-middlewares/v9"
+	mw "github.com/Laisky/gin-middlewares/v8"
 	"github.com/golang-jwt/jwt/v5"
 )
 

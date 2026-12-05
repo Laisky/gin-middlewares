@@ -13,8 +13,8 @@ for major in none v6 v7; do
   (
     cd "$dir"
     go mod init "example.com/middleware-consumer/$major"
-    go mod edit -go=1.27.0 "-replace=github.com/Laisky/gin-middlewares/v9=$root" \
-      -require=github.com/Laisky/gin-middlewares/v9@v9.0.0 \
+    go mod edit -go=1.27.0 "-replace=github.com/Laisky/gin-middlewares/v8=$root" \
+      -require=github.com/Laisky/gin-middlewares/v8@v8.0.0 \
       -require=github.com/Laisky/zap@v1.27.1-0.20261006114731-55f41c2b5061 \
       -require=github.com/golang-jwt/jwt/v5@v5.4.0
     case "$major" in

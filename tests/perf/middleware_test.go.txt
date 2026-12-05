@@ -1,0 +1,101 @@
+// Package performance tests the same HTTP workload in separate Go modules.
+package performance
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+)
+
+const key = "local-performance-fixture-key-not-used-by-any-service"
+
+var cases = []string{"router", "log-filtered", "log-json", "cookie-lock", "protected-json"}
+
+// BenchmarkRequest compares the real Gin route with equivalent successful requests.
+func BenchmarkRequest(b *testing.B) {
+	for _, scenario := range cases {
+		b.Run("scenario="+scenario, func(b *testing.B) {
+			router, token := fixture(b, scenario)
+			r := httptest.NewRequest(http.MethodGet, "/fixture/test?next=home", nil)
+			if token != "" {
+				r.Header.Set("Authorization", "Bearer "+token)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, r)
+				if w.Code != http.StatusNoContent {
+					b.Fatalf("unexpected result %d", w.Code)
+				}
+			}
+		})
+	}
+}
+
+// TestLoopback measures latency and throughput on a local persistent-connection workload.
+func TestLoopback(t *testing.T) {
+	if os.Getenv("RUN_LOOPBACK_PERF") == "" {
+		t.Skip("set RUN_LOOPBACK_PERF=1")
+	}
+	const workers, iterations, warmup = 16, 500, 100
+	for _, scenario := range []string{"log-json", "protected-json"} {
+		router, token := fixture(t, scenario)
+		server := httptest.NewServer(router)
+		client := server.Client()
+		request := func() error {
+			r, err := http.NewRequest(http.MethodGet, server.URL+"/fixture/test?next=home", nil)
+			if err != nil {
+				return err
+			}
+			if token != "" {
+				r.Header.Set("Authorization", "Bearer "+token)
+			}
+			resp, err := client.Do(r)
+			if err != nil {
+				return err
+			}
+			if err := resp.Body.Close(); err != nil {
+				return err
+			}
+			if resp.StatusCode != http.StatusNoContent {
+				return fmt.Errorf("unexpected result %d", resp.StatusCode)
+			}
+			return nil
+		}
+		for range warmup {
+			if err := request(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		latencies := make([]time.Duration, workers*iterations)
+		failures := make(chan error, workers)
+		start := time.Now()
+		var wg sync.WaitGroup
+		for n := range workers {
+			wg.Go(func() {
+				for i := range iterations {
+					begin := time.Now()
+					if err := request(); err != nil {
+						failures <- err
+						return
+					}
+					latencies[n*iterations+i] = time.Since(begin)
+				}
+			})
+		}
+		wg.Wait()
+		elapsed := time.Since(start)
+		close(failures)
+		server.Close()
+		for err := range failures {
+			t.Fatal(err)
+		}
+		slices.Sort(latencies)
+		t.Logf("%s %s requests=%d rps=%.0f p50=%v p95=%v p99=%v", scenario, label, len(latencies), float64(len(latencies))/elapsed.Seconds(), latencies[len(latencies)*50/100], latencies[len(latencies)*95/100], latencies[len(latencies)*99/100])
+	}
+}

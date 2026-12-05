@@ -1,0 +1,80 @@
+package performance
+
+import (
+	"context"
+	mw "github.com/Laisky/gin-middlewares/v8"
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+	"io"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+)
+
+const label = "candidate"
+
+// fixture configures the same request and log sink against the candidate API.
+func fixture(tb testing.TB, scenario string) (http.Handler, string) {
+	tb.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	var token string
+	useLog := scenario == "log-filtered" || scenario == "log-json" || scenario == "protected-json"
+	enabled := scenario != "log-filtered"
+	lock := scenario == "cookie-lock" || scenario == "protected-json"
+
+	var chain []gin.HandlerFunc
+	if useLog {
+		l := slog.New(slog.NewJSONHandler(io.Discard, nil))
+		level := slog.LevelDebug
+		if enabled {
+			level = slog.LevelInfo
+		}
+		chain = append(chain, mw.NewLoggerMiddleware(mw.WithLogger(l), mw.WithLevel(level)))
+	}
+	if lock {
+		chain = append(chain, mw.LockableMw())
+	}
+	if scenario == "protected-json" {
+		var err error
+		token, err = jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "bench", ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}).SignedString([]byte(key))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+		secret := []byte(key)
+		auth, err := mw.NewAuth(func(_ context.Context, s string) (mw.Principal, error) {
+			var claims jwt.RegisteredClaims
+			_, err := parser.ParseWithClaims(s, &claims, func(*jwt.Token) (any, error) { return secret, nil })
+			if err != nil || claims.Subject != "bench" {
+				return mw.Principal{}, mw.ErrInvalidCredentials
+			}
+			return mw.Principal{Subject: claims.Subject}, nil
+		})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		chain = append(chain, auth.Middleware())
+		chain = append(chain, func(c *gin.Context) {
+			p, ok := auth.Principal(c)
+			if !ok || p.Subject != "bench" {
+				c.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			c.Next()
+		})
+	}
+	chain = append(chain, func(c *gin.Context) {
+		if scenario == "cookie-lock" {
+			ctx := mw.Ctx(c)
+			if mw.CtxLock(ctx) != nil || mw.SetCookie(c, "fixture", "value") != nil || mw.CtxUnlock(ctx) != nil {
+				c.Status(http.StatusInternalServerError)
+				return
+			}
+		}
+		c.Status(http.StatusNoContent)
+	})
+	r.GET("/fixture/:name", chain...)
+	return r, token
+}

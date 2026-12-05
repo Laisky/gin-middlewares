@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	mw "github.com/Laisky/gin-middlewares/v9"
+	mw "github.com/Laisky/gin-middlewares/v8"
 	zap "github.com/Laisky/zap"
 	"github.com/Laisky/zap/zapcore"
 	"github.com/gin-gonic/gin"

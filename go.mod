@@ -1,4 +1,4 @@
-module github.com/Laisky/gin-middlewares/v9
+module github.com/Laisky/gin-middlewares/v8
 
 go 1.27.0
 

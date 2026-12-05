@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	mw "github.com/Laisky/gin-middlewares/v9"
+	mw "github.com/Laisky/gin-middlewares/v8"
 	utiljwt "github.com/Laisky/go-utils/@MAJOR@/jwt"
 	"github.com/golang-jwt/jwt/v5"
 )

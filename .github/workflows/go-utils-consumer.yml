@@ -36,6 +36,7 @@ jobs:
         run: |
           test -z "$(gofmt -l $(git ls-files '*.go'))"
           go mod download
+          test "$(go list -m)" = github.com/Laisky/gin-middlewares/v8
           go mod verify
           bash .github/scripts/no-go-utils.sh
           go test -race -count=1 -timeout=5m ./...

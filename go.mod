@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/Laisky/errors/v2 v2.0.1
-	github.com/Laisky/go-gin-prometheus v1.0.1
+	github.com/Laisky/go-gin-prometheus v1.0.2-0.20261226221801-12952baef846
 	github.com/Laisky/pprof v0.0.0-20231102060718-a7a7fd2965ee
 	github.com/gin-gonic/gin v1.12.0
 	github.com/stretchr/testify v1.12.1

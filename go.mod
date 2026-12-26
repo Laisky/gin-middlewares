@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/Laisky/errors/v2 v2.0.1
-	github.com/Laisky/go-gin-prometheus v1.0.1
+	github.com/Laisky/go-gin-prometheus v1.0.2-0.20261226221801-12952baef846
 	github.com/Laisky/go-utils/v6 v6.4.1-0.20261028151721-188dec4c3b75
 	github.com/Laisky/pprof v0.0.0-20231102060718-a7a7fd2965ee
 	github.com/Laisky/zap v1.27.1-0.20261006114731-55f41c2b5061

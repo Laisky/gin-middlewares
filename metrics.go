@@ -23,6 +23,8 @@ var (
 type metricOption struct {
 	addr, pprofPath string
 	graceWait       time.Duration
+	boundedLabels   bool
+	metricHosts     []string
 }
 
 // newMetricOption create new default option
@@ -61,6 +63,18 @@ func WithPprofPath(path string) MetricsOptFunc {
 	}
 }
 
+// WithBoundedRequestLabels opts into route-template URLs, bounded HTTP methods,
+// and the given explicit virtual-host allowlist. Unknown host labels become
+// other; without this option historical metrics labels are unchanged.
+func WithBoundedRequestLabels(allowedHosts ...string) MetricsOptFunc {
+	hosts := append([]string(nil), allowedHosts...)
+	return func(opt *metricOption) error {
+		opt.boundedLabels = true
+		opt.metricHosts = hosts
+		return nil
+	}
+}
+
 // EnableMetric enable metrics for exsits gin server
 func EnableMetric(srv gin.IRouter, options ...MetricsOptFunc) (err error) {
 	opt := newMetricOption()
@@ -75,7 +89,7 @@ func EnableMetric(srv gin.IRouter, options ...MetricsOptFunc) (err error) {
 	}
 
 	pprof.Register(srv, opt.pprofPath)
-	BindPrometheus(srv)
+	bindPrometheus(srv, opt)
 	return nil
 }
 
@@ -122,9 +136,16 @@ func NewHTTPMetricSrv(ctx context.Context, options ...MetricsOptFunc) (srv *http
 
 // BindPrometheus bind prometheus endpoint.
 func BindPrometheus(s gin.IRouter) {
+	bindPrometheus(s, newMetricOption())
+}
+
+func bindPrometheus(s gin.IRouter, opt *metricOption) {
 	if s == nil {
 		return
 	}
 	p := ginprometheus.NewPrometheus("gin")
+	if opt.boundedLabels {
+		p.UseBoundedRequestLabels(opt.metricHosts...)
+	}
 	p.Use(s)
 }
